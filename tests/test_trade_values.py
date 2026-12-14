@@ -81,6 +81,30 @@ def test_check_adopt_me_and_limiteds():
     assert "290,000" in text and "no value, using RAP" in text and "counts as 700" in text and "-> L" in text
 
 
+def test_reply_block():
+    assert tv.reply_block([("Rolimons", 544, 653)]) == \
+        "On Rolimons:\nThis trade is a W!\nYou gave 544 and received 653!\nProfit of 109!"
+    assert tv.reply_block([("Rolimons", 653, 544)]).endswith("Loss of 109!")
+    two = tv.reply_block([("Elvebredd", 544, 653), ("AMVGG", 550, 570)])
+    assert two == ("On Elvebredd:\nThis trade is a W!\nYou gave 544 and received 653!\nProfit of 109!\n\n"
+                   "On AMVGG:\nThis trade is a F!\nYou gave 550 and received 570!\nProfit of 20!")
+    assert tv.reply_block([]) == ""
+
+
+def test_unknown_items_block_the_verdict():
+    sites = {"elvebredd": tv.parse_elvebredd(ELVE), "amvgg": tv.parse_amvgg(AMV)}
+    sd = {"name": "Shadow Dragon", "kind": "mega", "potion": "fr", "quantity": 1, "robux": 0}
+    out = []
+    tv.check_adopt_me([{**sd, "name": "Snow Pegasus", "kind": "regular"}], [sd], sites, out)
+    note = tv._reply_note(out)
+    assert "NO VERDICT YET" in note and "Snow Pegasus" in note and "This trade is" not in note
+    # an item only one site lists: that site answers, the other is left out
+    out = []
+    tv.check_adopt_me([{**sd, "name": "Bat Dragon", "kind": "regular", "potion": "np"}], [sd], sites, out)
+    note = tv._reply_note(out)
+    assert "On AMVGG:" in note and "On Elvebredd:" not in note and "Left out Elvebredd" in note
+
+
 def test_check_trade_when_sites_fail(monkeypatch):
     async def boom():
         raise RuntimeError("down")
@@ -97,7 +121,11 @@ def test_check_trade_when_sites_fail(monkeypatch):
 def test_tool_is_a_lookup():
     assert tv.TOOL["name"] in LOOKUP_NAMES
     schema = tv.TOOL["input_schema"]["properties"]["you_give"]["items"]
-    assert set(schema["required"]) == set(schema["properties"])  # strict tools need every field required
+    assert set(schema["required"]) == set(schema["properties"])
+    # with every server tool on, one more strict tool made the API's grammar too large (400 in v1.0.26)
+    assert not tv.TOOL.get("strict")
+    odd = {"name": "Valk", "quantity": "two", "robux": None}
+    assert "Valkyrie Helm" in tv.check_limiteds([odd], [{"name": "", "robux": "500"}], tv.parse_rolimons(ROLI))
 
 
 def test_pictures_in_messages():

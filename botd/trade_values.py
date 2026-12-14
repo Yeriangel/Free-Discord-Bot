@@ -181,6 +181,19 @@ def match(name: str, catalog: dict, acronyms: bool = False) -> str | None:
     return by_norm[close[0]] if close else None
 
 
+def suggest(name: str, catalog: dict, limit: int = 4) -> list[str]:
+    """Real names close to one the sites do not know, to help the AI correct its reading of the picture."""
+    n, words = norm(name), [w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if len(w) > 2]
+    by_norm = {norm(c): c for c in catalog}
+    found = [by_norm[c] for c in difflib.get_close_matches(n, list(by_norm), n=limit, cutoff=0.55)]
+    for c in catalog:
+        if len(found) >= limit * 2:
+            break
+        if c not in found and any(w in c.lower() for w in words):
+            found.append(c)
+    return found[: limit * 2]
+
+
 # ---- the check ----
 
 ADOPT_KINDS = {"regular", "neon", "mega"}
@@ -199,6 +212,13 @@ def verdict(give: float, get: float) -> tuple[str, float]:
     return ("W" if diff > 0 else "L"), diff
 
 
+def _int(v, default: int = 0) -> int:
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
+
+
 def _fmt(v: float) -> str:
     return f"{v:,.0f}" if v >= 100 else f"{v:,.2f}".rstrip("0").rstrip(".")
 
@@ -213,7 +233,7 @@ def _adopt_item_value(item: dict, catalog: dict) -> tuple[str | None, float | No
     return found, v
 
 
-def check_adopt_me(you_give: list[dict], you_get: list[dict], sites: dict[str, dict]) -> str:
+def check_adopt_me(you_give: list[dict], you_get: list[dict], sites: dict[str, dict], out: list | None = None) -> str:
     lines = []
     for site, catalog in sites.items():
         lines.append(f"== {site} ({SOURCES[site]}) ==")
@@ -222,11 +242,13 @@ def check_adopt_me(you_give: list[dict], you_get: list[dict], sites: dict[str, d
         for side, items in (("You give", you_give), ("You get", you_get)):
             total = 0.0
             for it in items:
-                qty = max(1, min(int(it.get("quantity") or 1), 999))
+                qty = max(1, min(_int(it.get("quantity"), 1), 999))
                 found, v = _adopt_item_value(it, catalog)
                 label = f"{qty}x {it.get('kind', 'regular')} {it.get('potion', 'np').upper()} {it.get('name', '?')}"
                 if found is None or v is None:
                     missing.append(it.get("name", "?"))
+                    if out is not None and found is None:
+                        out.append(("?", str(it.get("name", "?")), suggest(str(it.get("name", "")), catalog), site))
                     lines.append(f"{side}: {label} -> not found on {site}")
                     continue
                 total += v * qty
@@ -235,24 +257,29 @@ def check_adopt_me(you_give: list[dict], you_get: list[dict], sites: dict[str, d
         word, diff = verdict(totals["You give"], totals["You get"])
         lines.append(f"Total you give: {_fmt(totals['You give'])} | total you get: {_fmt(totals['You get'])} | "
                      f"difference: {diff:+.1f}% -> {word}" + (f" (missing items: {', '.join(missing)})" if missing else ""))
+        if out is not None:
+            out.append((SITE_NAMES[site], totals["You give"], totals["You get"], len(missing)))
     return "\n".join(lines)
 
 
-def check_limiteds(you_give: list[dict], you_get: list[dict], catalog: dict) -> str:
+def check_limiteds(you_give: list[dict], you_get: list[dict], catalog: dict, out: list | None = None) -> str:
     lines = ["== Rolimons (https://www.rolimons.com) =="]
     totals = {}
     missing = []
     for side, items in (("You give", you_give), ("You get", you_get)):
         total = 0.0
         for it in items:
-            qty = max(1, min(int(it.get("quantity") or 1), 999))
-            if it.get("robux"):
-                total += float(it["robux"]) * 0.7  # Robux in a trade arrive after Roblox's 30% fee
-                lines.append(f"{side}: {_fmt(float(it['robux']))} Robux -> counts as {_fmt(float(it['robux']) * 0.7)} after the 30% fee")
+            qty = max(1, min(_int(it.get("quantity"), 1), 999))
+            robux = max(0, _int(it.get("robux")))
+            if robux:
+                total += robux * 0.7  # Robux in a trade arrive after Roblox's 30% fee
+                lines.append(f"{side}: {_fmt(robux)} Robux -> counts as {_fmt(robux * 0.7)} after the 30% fee")
                 continue
             found = match(str(it.get("name", "")), catalog, acronyms=True)
             if not found:
                 missing.append(it.get("name", "?"))
+                if out is not None:
+                    out.append(("?", str(it.get("name", "?")), suggest(str(it.get("name", "")), catalog), "rolimons"))
                 lines.append(f"{side}: {it.get('name', '?')} -> not found on Rolimons")
                 continue
             info = catalog[found]
@@ -265,7 +292,28 @@ def check_limiteds(you_give: list[dict], you_get: list[dict], catalog: dict) -> 
     word, diff = verdict(totals["You give"], totals["You get"])
     lines.append(f"Total you give: {_fmt(totals['You give'])} | total you get: {_fmt(totals['You get'])} | "
                  f"difference: {diff:+.1f}% -> {word}" + (f" (missing items: {', '.join(missing)})" if missing else ""))
+    if out is not None:
+        out.append(("Rolimons", totals["You give"], totals["You get"], len(missing)))
     return "\n".join(lines)
+
+
+SITE_NAMES = {"elvebredd": "Elvebredd", "amvgg": "AMVGG"}
+
+
+def reply_block(results: list[tuple[str, float, float]]) -> str:
+    """The answer in the owner's format, one block per site:
+        On Elvebredd:
+        This trade is a W!
+        You gave 544 and received 653!
+        Profit of 109!
+    """
+    blocks = []
+    for name, give, get in results:
+        d = get - give
+        money = f"Profit of {_fmt(d)}!" if d > 0 else (f"Loss of {_fmt(-d)}!" if d < 0 else "No profit or loss!")
+        blocks.append(f"On {name}:\nThis trade is a {verdict(give, get)[0]}!\n"
+                      f"You gave {_fmt(give)} and received {_fmt(get)}!\n{money}")
+    return "\n\n".join(blocks)
 
 
 async def check_trade(args: dict) -> str:
@@ -275,11 +323,12 @@ async def check_trade(args: dict) -> str:
     get = [i for i in (args.get("you_get") or []) if isinstance(i, dict)][:40]
     if not give and not get:
         return "No items given. List the items on each side of the trade."
-    note = (f"Verdict rule: within ±{FAIR_PERCENT:g}% = F (fair), the user gets more = W (win), less = L (loss). "
-            "Report each site's totals and verdict; if the sites disagree, say so.\n")
+    note = (f"Verdict rule: within ±{FAIR_PERCENT:g}% = F (fair), the user gets more = W (win), less = L (loss).\n")
     if game == "roblox_limiteds":
         try:
-            return note + check_limiteds(give, get, await rolimons())
+            out = []
+            text = note + check_limiteds(give, get, await rolimons(), out)
+            return text + _reply_note(out)
         except Exception as exc:  # noqa: BLE001 - tell the AI the site did not answer
             log.warning("Rolimons failed: %s", exc)
             return "Rolimons did not answer right now, so no values could be checked. Tell the user to try again later."
@@ -293,8 +342,39 @@ async def check_trade(args: dict) -> str:
             sites[name] = res
     if not sites:
         return "Neither Elvebredd nor AMVGG answered right now, so no values could be checked. Tell the user to try again later."
-    text = note + check_adopt_me(give, get, sites)
-    return text + (f"\n({', '.join(failed)} did not answer right now.)" if failed else "")
+    out = []
+    text = note + check_adopt_me(give, get, sites, out)
+    text += f"\n({', '.join(SITE_NAMES[f] for f in failed)} did not answer right now.)" if failed else ""
+    return text + _reply_note(out)
+
+
+def _reply_note(out: list) -> str:
+    """The REPLY lines for the AI, or, when an item is on none of the sites, what to fix first (never a verdict with an
+    item counted as 0). A site that lacks an item another site has is left out of the reply."""
+    sites = [o for o in out if o[0] != "?"]
+    unknown = [o for o in out if o[0] == "?"]
+    site_count = len({o[3] for o in unknown} | {o[0].lower() for o in sites})
+    misses: dict[str, list] = {}
+    for _, name, close, site in unknown:
+        misses.setdefault(name.lower(), [name, [], set()])
+        misses[name.lower()][1].extend(close)
+        misses[name.lower()][2].add(site)
+    nowhere = [m for m in misses.values() if len(m[2]) >= site_count]
+    if nowhere:
+        lines = [f"- '{m[0]}' is on none of the value sites. Closest real names: {', '.join(dict.fromkeys(m[1])) or 'none'}"
+                 for m in nowhere]
+        return ("\n\nNO VERDICT YET: some items are not on the value sites, probably misread from the picture:\n"
+                + "\n".join(lines) + "\nLook at the picture again and call check_trade again with the real names. "
+                "If you still cannot tell which item it is, ask the user, and give no verdict or numbers.")
+    complete = [(name, give, get) for name, give, get, missing in sites if not missing]
+    left_out = [name for name, _, _, missing in sites if missing]
+    if not complete:
+        return ("\n\nNO VERDICT: no site has a value for every item in this trade (for example a neon or mega version "
+                "a site does not list). Tell the user which items are missing instead of giving numbers.")
+    note = (f"\n(Left out {', '.join(left_out)}: it does not list every item in this trade. Say so in one short line.)"
+            if left_out else "")
+    return ("\n\nREPLY: start your answer with exactly these lines (translate them only if the user wrote in another "
+            "language; keep the numbers):\n" + reply_block(complete) + note)
 
 
 ITEM = {"type": "object", "additionalProperties": False, "required": ["name", "kind", "potion", "quantity", "robux"],
@@ -320,10 +400,16 @@ TOOL = {
                          "game": {"type": "string", "enum": ["adopt_me", "roblox_limiteds"]},
                          "you_give": {"type": "array", "items": ITEM},
                          "you_get": {"type": "array", "items": ITEM}}},
-    "strict": True,
+    # not strict: with every server tool on, one more strict tool makes the API's compiled grammar too large (400).
+    # check_trade() accepts missing or odd fields anyway.
 }
 
-PROMPT = ("\n\nTrade checker: when the user shows or describes an Adopt Me or Roblox limiteds trade (often a screenshot), "
-          "call check_trade with every item on both sides; never guess values yourself. Then answer in short: the "
-          "verdict as W, F or L in bold, each site's totals, and one line on why (for example a projected item or an "
-          "item a site does not list). If you cannot read an item in the picture, say which one.")
+PROMPT = ("\n\nTrade checker (always on): whenever a picture shows an Adopt Me or Roblox limiteds trade, call check_trade "
+          "right away, even if the user did not ask anything; also when the user describes a trade in text. Never ask "
+          "first and never guess values yourself. The Adopt Me trade window shows only pet pictures without names: "
+          "identify each pet by its look (colour, shape, wings) from your knowledge of Adopt Me, and read its badges "
+          "(N = neon, M = mega, F = fly, R = ride). 'You gave' is the user's own side (in Adopt Me the left side with "
+          "their name, in Roblox 'Items you will give'). Your answer starts with the REPLY lines check_trade gives you, "
+          "exactly as given, for example:\nOn Elvebredd:\nThis trade is a W!\nYou gave 544 and received 653!\nProfit of 109!\n"
+          "After them add at most one short line naming the pets or items you recognised, so the user can correct you, "
+          "and a short note only if an item was not found or a site did not answer. W = win, F = fair, L = lose.")

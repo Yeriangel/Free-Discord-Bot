@@ -410,6 +410,7 @@ class ClaudeChat(commands.Cog):
                 return
             except anthropic.APIStatusError as exc:
                 log.error(tr("Claude החזיר שגיאה %s (request id %s)"), exc.status_code, getattr(exc, "request_id", "?"))
+                log.error("Claude error detail: %s", str(getattr(exc, "message", "") or "")[:300])
                 await message.reply(tr("Claude לא זמין כרגע. נסה שוב מאוחר יותר.", cfg.get("_lang", "he")), mention_author=False)
                 return
             except anthropic.APIConnectionError:
