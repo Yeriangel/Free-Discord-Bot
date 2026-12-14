@@ -1769,14 +1769,22 @@ function viewClaudeStatus() {
   const PROV = { claude: ["anthropic_key", "Anthropic API Key"], openai: ["openai_key", "OpenAI API Key"], grok: ["xai_key", "xAI API Key"] }[prov] || ["anthropic_key", "Anthropic API Key"];
   const key = S.settings ? S.settings.secrets[PROV[0]].set : false;
   const check = (ok, yes, no) => `<div class="row"><span class="badge ${ok ? "badge-ok" : "badge-danger"}">${ok ? "✓" : "✕"}</span><span>${ok ? yes : no}</span></div>`;
+  const usersLabel = esc(t("משתמשים מורשים"));
+  const everyone = esc(t("כל אחד יכול לדבר עם הבוט"));
+  const allowedUsersLine = set.allowed_user_id
+    ? usersLabel + ': <span class="ltr">' + esc(set.allowed_user_id.split(",").join(", ")) + "</span>" : everyone;
+  const channelLabel = esc(t("ערוץ מורשה"));
+  const anyChannel = esc(t("כל ערוץ (בתיוג) והודעות פרטיות"));
+  const allowedChannelLine = set.allowed_channel_id
+    ? channelLabel + ': <span class="ltr">' + esc(set.allowed_channel_id) + "</span>" : anyChannel;
   return `
     <div class="card section">
       <h3>מצב הצ'אט</h3>
       <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:10px">
         <div class="grid" style="gap:8px">
           ${check(key, t("{key} שמור", { key: PROV[1] }), t("חסר {key}", { key: PROV[1] }))}
-          <div class="row"><span class="badge">👤</span><span>${set.allowed_user_id ? `${esc(t("משתמשים מורשים"))}: <span class="ltr">${esc(set.allowed_user_id.split(",").join(", "))}</span>` : esc(t("כל אחד יכול לדבר עם הבוט"))}</span></div>
-          <div class="row"><span class="badge">#</span><span>${set.allowed_channel_id ? `ערוץ מורשה: <span class="ltr">${esc(set.allowed_channel_id)}</span>` : "כל ערוץ (בתיוג) והודעות פרטיות"}</span></div>
+          <div class="row"><span class="badge">👤</span><span>${allowedUsersLine}</span></div>
+          <div class="row"><span class="badge">#</span><span>${allowedChannelLine}</span></div>
           <div class="muted small">${t('משנים את אלה בעמוד <a href="#" data-nav="connection">חיבור והגדרות</a>.')}</div>
         </div>
         <div id="claude-usage"><div class="muted small">טוען שימוש…</div></div>

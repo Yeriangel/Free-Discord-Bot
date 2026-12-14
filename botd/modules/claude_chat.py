@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import secrets_store
+from .. import secrets_store, trade_values
 from . import ai_providers, claude_actions
 
 log = logging.getLogger("botd.claude")
@@ -65,7 +65,32 @@ def split_message(text: str, limit: int = DISCORD_LIMIT) -> list[str]:
 
 YES_WORDS = {"yes", "y", "yeah", "yep", "ok", "okay", "sure", "do it", "כן", "אשר", "אישור", "בטח", "да", "ок", "نعم", "أجل"}  # i18n: ignore
 NO_WORDS = {"no", "n", "nope", "cancel", "stop", "לא", "ביטול", "בטל", "нет", "отмена", "لا", "إلغاء"}  # i18n: ignore
-MAX_TOOL_ROUNDS = 3
+MAX_TOOL_ROUNDS = 4
+# tools answered at once, without a confirmation: the server read tools and the trade checker
+LOOKUP_NAMES = claude_actions.READ_NAMES | {trade_values.TOOL["name"]}
+
+# Pictures sent with a message (or in the message it replies to) go to the AI too.
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 3_700_000  # stays under the APIs' 5 MB limit once base64-encoded
+MAX_IMAGE_SIDE = 1568  # bigger pictures are shrunk by Discord's image proxy first
+NO_TEXT = "(The user sent only the picture, without text.)"
+
+
+def picture_blocks(images: list[tuple[str, bytes]], text: str) -> list[dict] | str:
+    """The user's turn: the pictures first, then the text (Anthropic's format; ai_providers converts it)."""
+    import base64
+
+    if not images:
+        return text
+    blocks = [{"type": "image", "source": {"type": "base64", "media_type": mt, "data": base64.b64encode(data).decode()}}
+              for mt, data in images]
+    return blocks + [{"type": "text", "text": text}]
+
+
+def history_text(text: str, count: int) -> str:
+    """What the conversation memory keeps of a turn with pictures (the pictures themselves are not sent again)."""
+    return f"{text}\n[sent {count} picture{'s' if count != 1 else ''}]" if count else text
 
 
 def yes_no(text: str) -> bool | None:
@@ -240,11 +265,54 @@ class ClaudeChat(commands.Cog):
         ):
             return
         text = self._clean_text(message)
-        if not text:
+        pictures = self._picture_attachments(message)
+        if not text and not pictures:
             return
-        await self._answer(message, text, cfg)
+        await self._answer(message, text or NO_TEXT, cfg, pictures)
 
-    async def _answer(self, message: discord.Message, text: str, cfg: dict) -> None:
+    @staticmethod
+    def _picture_attachments(message: discord.Message) -> list:
+        """Pictures in the message, or else in the message it replies to ("@bot is this trade good?")."""
+        def pics(m):
+            return [a for a in getattr(m, "attachments", []) or []
+                    if (a.content_type or "").split(";")[0].strip().lower() in IMAGE_TYPES]
+
+        found = pics(message)
+        ref = message.reference.resolved if message.reference else None
+        if not found and isinstance(ref, discord.Message):
+            found = pics(ref)
+        return found[:MAX_IMAGES]
+
+    @staticmethod
+    async def _download(attachments: list) -> tuple[list[tuple[str, bytes]], int]:
+        """(media type, bytes) for each picture, and how many could not be used."""
+        import httpx
+
+        out, skipped = [], 0
+        for a in attachments:
+            media = (a.content_type or "image/png").split(";")[0].strip().lower()
+            try:
+                big_side = max(a.width or 0, a.height or 0) > MAX_IMAGE_SIDE
+                if a.size <= MAX_IMAGE_BYTES and not big_side:
+                    data = await a.read()
+                else:  # Discord's media proxy shrinks it: fewer bytes, same picture
+                    scale = MAX_IMAGE_SIDE / max(a.width or MAX_IMAGE_SIDE, a.height or MAX_IMAGE_SIDE, 1)
+                    w, h = max(1, int((a.width or MAX_IMAGE_SIDE) * scale)), max(1, int((a.height or MAX_IMAGE_SIDE) * scale))
+                    sep = "&" if "?" in a.proxy_url else "?"
+                    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                        resp = await client.get(f"{a.proxy_url}{sep}format=webp&width={w}&height={h}")
+                        resp.raise_for_status()
+                    data, media = resp.content, "image/webp"
+                if len(data) > MAX_IMAGE_BYTES:
+                    skipped += 1
+                    continue
+                out.append((media, data))
+            except Exception as exc:  # noqa: BLE001 - answer with the pictures that worked
+                log.warning("picture download failed: %s", exc)
+                skipped += 1
+        return out, skipped
+
+    async def _answer(self, message: discord.Message, text: str, cfg: dict, pictures: list | None = None) -> None:
         channel_id = message.channel.id
         now = time.monotonic()
         if now - self._last[message.author.id] < cfg["cooldown_seconds"]:
@@ -277,7 +345,11 @@ class ClaudeChat(commands.Cog):
             hist = self.history.setdefault(channel_id, deque())
             max_turns = cfg["history_messages"]
             messages = list(hist)[-max_turns * 2:] if max_turns else []
-            messages.append({"role": "user", "content": text[:8000]})
+            images, skipped = await self._download(pictures or [])
+            if skipped:
+                text += f"\n({skipped} picture(s) could not be opened, they were too big or failed to download.)"
+            remembered = history_text(text[:8000], len(images))
+            messages.append({"role": "user", "content": picture_blocks(images, text[:8000])})
             try:
                 async with message.channel.typing():
                     if provider == "claude":
@@ -292,6 +364,8 @@ class ClaudeChat(commands.Cog):
                     tools = claude_actions.available_tools(self.bot, message.guild, bool(cfg.get("allow_actions"))) if in_guild else []
                     if tools:
                         system += "\n\n" + claude_actions.server_context(message.guild, [t["name"] for t in tools])
+                    tools = tools + [trade_values.TOOL]  # the trade checker works in servers and DMs
+                    system += trade_values.PROMPT
                     system += creator_note(self.bot)
                     request = dict(model=model, max_tokens=MAX_TOKENS, system=system,
                                    output_config={"effort": cfg["effort"]}, messages=messages)
@@ -306,16 +380,22 @@ class ClaudeChat(commands.Cog):
                         else:
                             response = await client.messages.create(**request)
                         calls = [b for b in response.content if b.type == "tool_use"]
-                        if not calls or any(c.name not in claude_actions.READ_NAMES for c in calls):
+                        if not calls or any(c.name not in LOOKUP_NAMES for c in calls):
                             break
                         # read-only lookups: answer them and let Claude continue
                         self._record_usage(response.usage, getattr(response, "model", None) or model, count=False)
                         if any(c.name in claude_actions.MEMBER_TOOLS for c in calls):
                             await claude_actions.load_members(message.guild)
-                        results = [{"type": "tool_result", "tool_use_id": c.id,
-                                    "content": claude_actions.run_read_tool(self.bot, message.guild, c.name, dict(c.input),
-                                                                            message.channel, message.author)}
-                                   for c in calls]
+                        results = []
+                        for c in calls:
+                            if c.name == trade_values.TOOL["name"]:
+                                content = await trade_values.check_trade(dict(c.input))
+                            elif message.guild is not None:
+                                content = claude_actions.run_read_tool(self.bot, message.guild, c.name, dict(c.input),
+                                                                       message.channel, message.author)
+                            else:
+                                content = "This tool works only in a server."
+                            results.append({"type": "tool_result", "tool_use_id": c.id, "content": content})
                         request["messages"] = request["messages"] + [{"role": "assistant", "content": response.content},
                                                                      {"role": "user", "content": results}]
             except anthropic.AuthenticationError:
@@ -347,14 +427,14 @@ class ClaudeChat(commands.Cog):
                                     mention_author=False)
                 return
 
-            tool_calls = [b for b in response.content if b.type == "tool_use" and b.name not in claude_actions.READ_NAMES]
+            tool_calls = [b for b in response.content if b.type == "tool_use" and b.name not in LOOKUP_NAMES]
             if response.stop_reason == "refusal":
                 reply = tr("{name} לא יכול לענות על זה.", lang, name=name)
             elif tool_calls:
                 said = "\n".join(b.text for b in response.content if b.type == "text").strip()
                 reply = await self._run_actions(message, tool_calls, said, lang, name)
                 if max_turns:
-                    hist.append({"role": "user", "content": text[:8000]})
+                    hist.append({"role": "user", "content": remembered})
                     hist.append({"role": "assistant", "content": (reply or said or "[actions]")[:4000]})
                     while len(hist) > max_turns * 2:
                         hist.popleft()
@@ -363,7 +443,7 @@ class ClaudeChat(commands.Cog):
                 if response.stop_reason == "max_tokens":
                     reply += "\n" + tr("*(התשובה נקטעה)*", cfg.get("_lang", "he"))
                 if max_turns:
-                    hist.append({"role": "user", "content": text[:8000]})
+                    hist.append({"role": "user", "content": remembered})
                     hist.append({"role": "assistant", "content": reply})
                     while len(hist) > max_turns * 2:
                         hist.popleft()

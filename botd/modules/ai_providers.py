@@ -78,6 +78,16 @@ def to_openai_messages(system: str, messages: list[dict]) -> list[dict]:
                 content = r.get("content")
                 out.append({"role": "tool", "tool_call_id": r["tool_use_id"],
                             "content": content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)})
+        elif any(b.get("type") == "image" for b in blocks):  # pictures: OpenAI's image_url parts with a data URL
+            parts = []
+            for b in blocks:
+                if b.get("type") == "image":
+                    src = b.get("source") or {}
+                    parts.append({"type": "image_url",
+                                  "image_url": {"url": f"data:{src.get('media_type', 'image/png')};base64,{src.get('data', '')}"}})
+                elif b.get("type") == "text":
+                    parts.append({"type": "text", "text": b.get("text", "")})
+            out.append({"role": "user", "content": parts})
         else:
             out.append({"role": "user", "content": "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")})
     return out

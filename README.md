@@ -28,6 +28,17 @@ It only listens to the user ID you allowed, and only does what that user has per
 
 You can also just **reply** to the bot instead of mentioning it every time.
 
+**It sees pictures too.** Send a picture with your message (or reply to a message that has one and mention the bot),
+and the AI looks at it. Up to 4 pictures per message.
+
+**Trade checker:** send a screenshot of a trade and ask "W or L?":
+- **Adopt Me** trades are checked against the live values on [Elvebredd](https://elvebredd.com/adopt-me-calculator)
+  and [AMVGG](https://amvgg.com/calculator), with neon / mega and fly / ride potions.
+- **Roblox limiteds** are checked against [Rolimons](https://www.rolimons.com) (value, or RAP when an item has no value).
+
+The bot adds up both sides on each site and answers **W**, **F** (within 5%) or **L**, with the totals. It works in
+servers and in DMs, and needs no extra keys.
+
 **No Claude API? Don't worry:** the bot works just as well without it. Claude is only needed for the chat.
 
 (You can name the bot however you want. `@ClaudeBot` and `User12345` were just examples.)
@@ -45,7 +56,7 @@ You can also just **reply** to the bot instead of mentioning it every time.
 | Social Alerts | YouTube (new videos and live), Twitch, Kick, Reddit, Bluesky, Telegram and any RSS feed; announce new posts, going live or both, with or without a link (TikTok, Instagram and X block automatic reading, so they are not supported) |
 | Games & Fun | Economy (currency, `/daily` streaks, dice, guess, roulette, rock-paper-scissors, shop, boosts), Giveaways, Birthdays |
 | AI Character | Make the AI talk as any character, per server: just type a name (Deadpool, a comedian, a historical figure) or fill in a full profile (bio, traits, loves, hates, facts) with sliders for answer length, demeanor, vulgarity and content, plus a test chat. Real people are played as parody |
-| AI | Chat with **Claude** (Haiku / Sonnet / Opus), **ChatGPT** (GPT-6 Luna / Terra / Sol / Astra) or **Grok** (4.3 / 4.7), all with the same powers: server actions with confirmation, saves birthdays / reminders / giveaways / polls you mention (after you confirm) |
+| AI | Chat with **Claude** (Haiku / Sonnet / Opus), **ChatGPT** (GPT-6 Luna / Terra / Sol / Astra) or **Grok** (4.3 / 4.7), all with the same powers: server actions with confirmation, saves birthdays / reminders / giveaways / polls you mention (after you confirm), sees pictures, and checks Adopt Me / Roblox limiteds trades (W/F/L) with Elvebredd, AMVGG and Rolimons values |
 | Multi-server | Each server keeps its own settings and stats. The bot can have a **different nickname, picture, banner and bio in each server**, and you can run **several bot accounts** (each with its own token) from one app and choose which bot runs each server |
 | Home & phone | **Home** panel: log in with Discord and see all your servers (where the bot is, and one-click "Add the bot" where it isn't). **Android app** (APK on each release): control the bot from your phone through a private Tailscale link, with Discord login; keys are never shown in full on the phone. A phone can also run the bot as a **backup** while the PC is off (see HOSTING.md) |
 | Run 24/7 | The bot works while your PC is on. To keep it online all the time, run it on a small server, a Raspberry Pi or Docker: see **[HOSTING.md](HOSTING.md)** (backup from the app, keys in a `.env` file, dashboard through an SSH tunnel) |
