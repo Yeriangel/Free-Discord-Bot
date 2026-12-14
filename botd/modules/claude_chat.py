@@ -77,6 +77,19 @@ MAX_IMAGE_SIDE = 1568  # bigger pictures are shrunk by Discord's image proxy fir
 NO_TEXT = "(The user sent only the picture, without text.)"
 
 
+def image_type(data: bytes) -> str | None:
+    """The real picture type from the file's first bytes; Claude refuses a picture whose label does not match."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def picture_blocks(images: list[tuple[str, bytes]], text: str) -> list[dict] | str:
     """The user's turn: the pictures first, then the text (Anthropic's format; ai_providers converts it)."""
     import base64
@@ -303,7 +316,8 @@ class ClaudeChat(commands.Cog):
                         resp = await client.get(f"{a.proxy_url}{sep}format=webp&width={w}&height={h}")
                         resp.raise_for_status()
                     data, media = resp.content, "image/webp"
-                if len(data) > MAX_IMAGE_BYTES:
+                media = image_type(data) or media  # Discord's label can be wrong (a PNG served as WebP)
+                if len(data) > MAX_IMAGE_BYTES or media not in IMAGE_TYPES:
                     skipped += 1
                     continue
                 out.append((media, data))

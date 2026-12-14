@@ -138,3 +138,24 @@ def test_pictures_in_messages():
     parts = out[1]["content"]
     assert parts[0]["type"] == "image_url" and parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert parts[1] == {"type": "text", "text": "is this a W?"}
+
+
+def test_picture_type_comes_from_the_bytes():
+    """v1.0.27: Discord labelled a PNG screenshot as WebP and Claude refused it (400)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from botd.modules import claude_chat as cc
+
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+    assert cc.image_type(png) == "image/png"
+    assert cc.image_type(b"\xff\xd8\xff\xe0abc") == "image/jpeg"
+    assert cc.image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "image/webp"
+    assert cc.image_type(b"hello") is None
+
+    async def read():
+        return png
+
+    att = SimpleNamespace(content_type="image/webp", size=len(png), width=800, height=400, read=read, proxy_url="")
+    out, skipped = asyncio.run(cc.ClaudeChat._download([att]))
+    assert out == [("image/png", png)] and skipped == 0
